@@ -1,4 +1,6 @@
+import itertools
 import logging
+from collections.abc import Iterator
 
 from canopen import node
 from canopen.pdo.base import PdoBase, PdoMap, PdoMaps, PdoVariable
@@ -18,74 +20,72 @@ logger = logging.getLogger(__name__)
 
 
 class PDO(PdoBase):
-    """PDO Class for backwards compatibility.
-
-    :param rpdo: RPDO object holding the Receive PDO mappings
-    :param tpdo: TPDO object holding the Transmit PDO mappings
+    """
+    Combined PDO view (RX + TX) without corrupting internal mappings.
     """
 
-    def __init__(self, node, rpdo, tpdo):
+    def __init__(self, node, rpdo: PdoBase, tpdo: PdoBase):
         super(PDO, self).__init__(node)
+
         self.rx = rpdo.map
         self.tx = tpdo.map
 
-        self.map = {}
-        # the object 0x1A00 equals to key '1' so we remove 1 from the key
-        for key, value in self.rx.items():
-            self.map[0x1A00 + (key - 1)] = value
-        for key, value in self.tx.items():
-            self.map[0x1600 + (key - 1)] = value
+        # Do NOT mix keys — keep maps separate
+        self.map = None  # disable inherited behavior
 
-
-class RPDO(PdoBase):
-    """Receive PDO to transfer data from somewhere to the represented node.
-
-    Properties 0x1400 to 0x1403 | Mapping 0x1600 to 0x1603.
-    :param object node: Parent node for this object.
-    """
-
-    def __init__(self, node):
-        super(RPDO, self).__init__(node)
-        self.map = PdoMaps(0x1400, 0x1600, self, 0x200)
-        logger.debug('RPDO Map as %d', len(self.map))
-
-    def stop(self):
-        """Stop transmission of all RPDOs.
-
-        :raise TypeError: Exception is thrown if the node associated with the PDO does not
-        support this function.
+    # ----------------------------
+    # Safe access
+    # ----------------------------
+    def __getitem__(self, key: int):
         """
-        if isinstance(self.node, node.RemoteNode):
-            for pdo in self.map.values():
-                pdo.stop()
-        else:
-            raise TypeError('The node type does not support this function.')
-
-
-class TPDO(PdoBase):
-    """Transmit PDO to broadcast data from the represented node to the network.
-
-    Properties 0x1800 to 0x1803 | Mapping 0x1A00 to 0x1A03.
-    :param object node: Parent node for this object.
-    """
-
-    def __init__(self, node):
-        super(TPDO, self).__init__(node)
-        self.map = PdoMaps(0x1800, 0x1A00, self, 0x180)
-        logger.debug('TPDO Map as %d', len(self.map))
-
-    def stop(self):
-        """Stop transmission of all TPDOs.
-
-        :raise TypeError: Exception is thrown if the node associated with the PDO does not
-        support this function.
+        Deterministic resolution:
+        - First try RX
+        - Then TX
         """
-        if isinstance(self.node, node.LocalNode):
-            for pdo in self.map.values():
-                pdo.stop()
-        else:
-            raise TypeError('The node type does not support this function.')
+        if not isinstance(key, int):
+            raise TypeError(f"PDO key must be int, got {type(key)}")
 
+        # Try RX first
+        try:
+            return self.rx[key]
+        except KeyError:
+            pass
 
-# Compatibility
-Variable = PdoVariable
+        # Then TX
+        try:
+            return self.tx[key]
+        except KeyError:
+            pass
+
+        raise KeyError(f"PDO {key} not found in RX or TX maps")
+
+    # ----------------------------
+    # Explicit OD access (recommended)
+    # ----------------------------
+    def by_od_index(self, index: int):
+        """
+        Explicit OD resolution across RX and TX.
+        """
+        try:
+            return self.rx[index]
+        except KeyError:
+            pass
+
+        try:
+            return self.tx[index]
+        except KeyError:
+            pass
+
+        raise KeyError(f"OD index {hex(index)} not found in RX or TX")
+
+    # ----------------------------
+    # Iteration (consistent)
+    # ----------------------------
+    def __iter__(self) -> Iterator[int]:
+        """
+        Iterate over PDO numbers only (not OD indexes).
+        """
+        return itertools.chain(self.rx, self.tx)
+
+    def __len__(self) -> int:
+        return len(self.rx) + len(self.tx)
